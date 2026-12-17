@@ -1,0 +1,53 @@
+name: Verify live site and update feed
+on:
+  push:
+    branches: [main]
+    paths:
+      - latest.json
+      - .github/workflows/check-site.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify public Pages files, Android access and release checksum
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import base64, hashlib, json, pathlib, time, urllib.request
+          url = 'https://xeih1125.github.io/'
+          def fetch(link, expected, cors=False):
+              req = urllib.request.Request(link, headers={'Origin':'null','Cache-Control':'no-cache'})
+              with urllib.request.urlopen(req, timeout=20) as response:
+                  if cors:
+                      assert response.headers.get('Access-Control-Allow-Origin') in ('*','null'), 'Missing CORS'
+                  b=response.read(len(expected)+1)
+                  assert b==expected, 'Unexpected content at '+link
+                  print('OK',link,len(b),hashlib.sha256(b).hexdigest(),flush=True)
+          manifest=pathlib.Path('latest.json').read_bytes()
+          x=json.loads(base64.b64decode(json.loads(manifest)['payload']))
+          import re
+          assert re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,2}',x['version'])
+          name='Schale-'+x['version']+'.apk'
+          package=pathlib.Path(name).read_bytes()
+          assert hashlib.sha256(package).hexdigest()==x['sha256']
+          for attempt in range(10):
+              try:
+                  fetch(url+'latest.json?rev='+str(time.time_ns()),manifest,True)
+                  fetch(url,pathlib.Path('index.html').read_bytes())
+                  for file in ['site.js','style.css','lobby.png','schedule.png','posts.js','mark.svg']:
+                      fetch(url+file,pathlib.Path(file).read_bytes())
+                  fetch('https://raw.githubusercontent.com/XeiH1125/XeiH1125.github.io/main/latest.json',manifest,True)
+                  fetch('https://github.com/XeiH1125/XeiH1125.github.io/releases/download/v'+x['version']+'/'+name,package)
+                  break
+              except Exception as e:
+                  if attempt==9: raise
+                  print(str(e),flush=True)
+                  time.sleep(12)
+          PY

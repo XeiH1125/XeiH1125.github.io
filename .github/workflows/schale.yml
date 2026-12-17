@@ -1,0 +1,50 @@
+name: Publish Schale APK
+on:
+  push:
+    branches: [main]
+    paths:
+      - latest.json
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify signed manifest and Android package
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs')
+          const crypto = require('node:crypto')
+          const assert = require('node:assert/strict')
+          const key = crypto.createPublicKey({key:Buffer.from('MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs8IiEQXlzjuatYPKgM4pHQc3xyTfY0qkztqzWtDxk5ST/cb/dEdwKozJMiq0xBgN/EMjabpnU+R1QvLilaiBvKixsEtQxX8uTheBU9lsgXboigHnTevUNeXuO/45mqwm5PLyOpWWZJuwFc8hHorni05vKed7W6WQpsYfue4K9gBQLQuF1ZZJOH8tsMwtpFAmniN2JWDeeJDgpK+VNIbFeqB8zgUouR9FiYpsp01DODZVYnlTOmK9C2JzNkhQhJPLBZDrLT5nhT4BowkSgG4qF3L0NfFxyfZQKURCCpyZCbnryFrY+cGxQTmB9QFrtcaFKf9HKSLqIF9SOsxseyn/JQIDAQAB', 'base64'), format:'der', type:'spki'})
+          const env = JSON.parse(fs.readFileSync('latest.json'))
+          const data = Buffer.from(env.payload,'base64')
+          assert(crypto.verify('sha256',data,key,Buffer.from(env.signature,'base64')))
+          const x = JSON.parse(data)
+          assert.equal(x.package,'cn.xeih.schale')
+          assert.equal(x.format,'xeih.schale.v1')
+          assert.match(x.version,/^\d+(\.\d+){1,2}$/)
+          const file = 'Schale-'+x.version+'.apk'
+          assert(fs.lstatSync(file).isFile())
+          const apk = fs.readFileSync(file)
+          assert.equal(apk.length,x.size)
+          assert.equal(crypto.createHash('sha256').update(apk).digest('hex'),x.sha256)
+          fs.writeFileSync('notes.md',x.notes+'\n\nSHA-256\n\n'+x.sha256+'\n')
+          fs.appendFileSync(process.env.GITHUB_ENV,'VERSION='+x.version+'\n')
+          NODE
+      - name: Publish the verified version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if ! gh release view "v$VERSION" >/dev/null 2>&1; then
+            gh release create "v$VERSION" "Schale-$VERSION.apk" latest.json --target "$GITHUB_SHA" --title "夏莱手帐 $VERSION" --notes-file notes.md
+          fi
+          mkdir -p "$RUNNER_TEMP/verify"
+          gh release download "v$VERSION" --pattern "Schale-$VERSION.apk" --dir "$RUNNER_TEMP/verify"
+          cmp "Schale-$VERSION.apk" "$RUNNER_TEMP/verify/Schale-$VERSION.apk"
